@@ -1,0 +1,11 @@
+# Your own data: never committed, never touched by updates
+config.yaml
+templates/
+recordings/
+glyphs/
+logs/
+state/
+
+__pycache__/
+*.pyc
+*.new

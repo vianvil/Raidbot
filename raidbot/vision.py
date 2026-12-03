@@ -1,0 +1,122 @@
+"""Screenshots of the game and finding captured buttons in them."""
+import os
+import threading
+import time
+
+import cv2
+import numpy as np
+
+STOP = threading.Event()        # set by the app's Stop button / F10 to end a run
+
+
+class Stopped(Exception):
+    pass
+
+
+def check_stop():
+    if STOP.is_set():
+        raise Stopped("Stopped by you.")
+
+
+class Vision:
+    def __init__(self, templates_dir, win, threshold=0.85):
+        self.dir = templates_dir
+        self.win = win
+        self.threshold = threshold
+        self._cache = {}
+
+    # ---- templates ------------------------------------------------------
+    def path(self, name):
+        return os.path.join(self.dir, name + ".png")
+
+    def has(self, name):
+        return os.path.exists(self.path(name))
+
+    def template(self, name):
+        if name not in self._cache:
+            self._cache[name] = cv2.imread(self.path(name)) if self.has(name) else None
+        return self._cache[name]
+
+    def forget(self, name):
+        self._cache.pop(name, None)
+
+    # ---- screen ---------------------------------------------------------
+    def grab(self):
+        check_stop()
+        import mss
+        x, y, w, h = self.win.client_rect()
+        with mss.mss() as s:
+            img = np.array(s.grab({"left": x, "top": y, "width": w, "height": h}))
+        return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+
+    @staticmethod
+    def match_image(img, frame):
+        """((left, top), score) of the best place `img` appears in `frame`."""
+        if img is None or img.shape[0] > frame.shape[0] or img.shape[1] > frame.shape[1]:
+            return (0, 0), 0.0
+        res = cv2.matchTemplate(frame, img, cv2.TM_CCOEFF_NORMED)
+        _, score, _, loc = cv2.minMaxLoc(res)
+        return loc, float(score)
+
+    def match(self, name, frame=None):
+        """(centre_x, centre_y, score) of the best match; x is None if not captured."""
+        t = self.template(name)
+        if t is None:
+            return None, None, 0.0
+        if frame is None:
+            frame = self.grab()
+        (x, y), score = self.match_image(t, frame)
+        h, w = t.shape[:2]
+        return x + w // 2, y + h // 2, score
+
+    def find(self, name, frame=None, threshold=None):
+        x, y, score = self.match(name, frame)
+        return (x, y) if x is not None and score >= (threshold or self.threshold) else None
+
+    def find_any(self, names, frame=None):
+        """First of `names` visible in one screenshot: (name, (x, y)) or (None, None)."""
+        names = [n for n in names if self.has(n)]
+        if not names:
+            return None, None
+        if frame is None:
+            frame = self.grab()
+        for n in names:
+            pos = self.find(n, frame)
+            if pos:
+                return n, pos
+        return None, None
+
+    def wait(self, names, timeout, interval=1.0):
+        """Look for any of `names` until `timeout` seconds pass (always checks once)."""
+        end = time.time() + timeout
+        while True:
+            name, pos = self.find_any(names)
+            if pos or time.time() >= end:
+                return name, pos
+            time.sleep(interval)
+
+    # ---- input (positions are inside the game window) ----------------------
+    def to_screen(self, pos):
+        x, y, _, _ = self.win.client_rect()
+        return int(x + pos[0]), int(y + pos[1])
+
+    def click_at(self, pos):
+        check_stop()
+        import pyautogui
+        pyautogui.click(*self.to_screen(pos))
+
+    def drag(self, start, end, duration):
+        check_stop()
+        import pyautogui
+        pyautogui.moveTo(*self.to_screen(start))
+        pyautogui.mouseDown()
+        pyautogui.moveTo(*self.to_screen(end), duration=duration)   # games need the in-between moves
+        pyautogui.mouseUp()
+
+    def scroll(self, pos, notches):
+        check_stop()
+        import ctypes
+        import pyautogui
+        pyautogui.moveTo(*self.to_screen(pos))
+        # pyautogui's scroll uses raw wheel units on Windows; one notch is 120.
+        ctypes.windll.user32.mouse_event(0x0800, 0, 0, int(round(notches * 120)), 0)
