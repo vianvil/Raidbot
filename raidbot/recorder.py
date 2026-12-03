@@ -48,14 +48,54 @@ class _Grabber(threading.Thread):
         return None if best is None else cv2.cvtColor(best, cv2.COLOR_BGRA2BGR)
 
 
-def crop_around(frame, x, y, size):
-    """A size=(w, h) crop around (x, y), shifted to stay inside the frame.
-    Returns (crop, (x, y) of the point inside the crop)."""
-    w, h = size
+def _crop(frame, x, y, w, h):
     H, W = frame.shape[:2]
+    w, h = min(w, W), min(h, H)
     x0 = min(max(0, x - w // 2), max(0, W - w))
     y0 = min(max(0, y - h // 2), max(0, H - h))
     return frame[y0:y0 + h, x0:x0 + w].copy(), (x - x0, y - y0)
+
+
+def detail(img):
+    """How much there is to recognise in a crop: the share of pixels on an edge."""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    return float((cv2.Canny(g, 60, 160) > 0).mean())
+
+
+MIN_DETAIL = 0.012
+
+
+def runner_up(frame, crop, at):
+    """Best match for crop anywhere in frame except where it came from (0-1)."""
+    from .vision import Vision
+    res = Vision.score_map(crop, frame).copy()
+    h, w = crop.shape[:2]
+    x0, y0 = at
+    res[max(0, y0 - h // 2):y0 + h // 2 + 1, max(0, x0 - w // 2):x0 + w // 2 + 1] = 0
+    return float(res.max()) if res.size else 0.0
+
+
+UNIQUE_BELOW = 0.72       # another spot scoring this high could be mistaken for it on replay
+
+
+def crop_around(frame, x, y, size):
+    """A crop around (x, y), shifted to stay inside the frame. Starts at size=(w, h) and grows
+    while the spot is too plain to recognise later (the middle of a big button) or looks like
+    somewhere else on screen (the "RE" of NIGHTMARE vs the "RD" of HARD). Wider first, since
+    button text runs sideways. Returns (crop, (x, y) of the point inside the crop)."""
+    w, h = size
+    best = None
+    for kw, kh in ((1, 1), (1.6, 1), (2.2, 1), (3, 1), (3, 1.6), (3.5, 2.2), (4, 3)):
+        crop, off = _crop(frame, x, y, int(w * kw), int(h * kh))
+        best = (crop, off)
+        if detail(crop) < MIN_DETAIL:
+            continue
+        try:
+            if runner_up(frame, crop, (x - off[0], y - off[1])) < UNIQUE_BELOW:
+                break
+        except cv2.error:
+            break
+    return best
 
 
 class Session:
@@ -114,6 +154,7 @@ class Session:
                     abs(last["x"] - lx) + abs(last["y"] - ly) < SCROLL_NEAR:
                 last["dy"] += dy
                 last["_t"] = t
+                self.log(f"       ...now {routes.describe(last)}")
             else:
                 self._add({"type": "scroll", "x": lx, "y": ly, "dy": dy, "_t": t}, self.grab.before(t))
         return True

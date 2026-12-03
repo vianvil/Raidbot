@@ -220,16 +220,25 @@ class Bot:
             st = route.steps[i]
             if st["type"] not in ("click", "scroll", "drag"):
                 continue                           # e.g. typing steps from old recordings
-            if st["type"] == "scroll":
-                timeout = 3
+            moving = st["type"] in ("scroll", "drag")
+            if moving:
+                timeout = min(self.timeout, 5)      # its snapshot may have scrolled away; then use the spot
             elif screen:
                 timeout = self.switch_timeout       # launcher windows can be slow to show
             else:
                 timeout = self.soft_timeout if soft else self.timeout
-            pos = self.locate(route, st, timeout, popups=not (soft or screen), vis=vis)
+            # Never press X / back while scrolling: on the Battle map "back" would leave the page.
+            after_move = i > 0 and route.steps[i - 1]["type"] in ("scroll", "drag")
+            if st["type"] == "click" and after_move and not soft:
+                # Right after scrolling: look without closing anything, then scroll more to find it.
+                pos = self.locate(route, st, min(timeout, 4), popups=False, vis=vis)
+                if pos is None:
+                    pos = self.seek(route, i, vis)
+            else:
+                pos = self.locate(route, st, timeout, popups=not (soft or screen or moving), vis=vis)
             if pos is None:
-                if st["type"] == "scroll":
-                    pos = (st["x"], st["y"])       # scrolling at the recorded spot is harmless
+                if moving:
+                    pos = (st["x"], st["y"])       # scrolling / dragging at the recorded spot is harmless
                 elif soft:
                     log.info("    step %d not on screen, skipped", i + 1)
                     continue
@@ -239,6 +248,40 @@ class Bot:
                                              f"({routes.describe(st)}) never appeared on screen.")
             self.act(st, pos, vis)
             time.sleep(self.pause)
+
+    def seek(self, route, i, vis, more=3, back=10):
+        """Step i's button isn't on screen. If the steps just before it scrolled or dragged, the
+        game may have moved a different amount (or started somewhere else): repeat that scrolling
+        a few times, then go back the other way in half-size moves (so it can't jump past the
+        button), looking for it after every move."""
+        moves = []
+        for st in reversed(route.steps[:i]):
+            if st["type"] not in ("scroll", "drag"):
+                break
+            moves.insert(0, st)
+        if not moves:
+            return None
+        step = route.steps[i]
+        log.info("    step %d not on screen after scrolling; scrolling more to find it", i + 1)
+        for direction, tries in ((1, more), (-1, back)):
+            for _ in range(tries):
+                for mv in (moves if direction > 0 else [self._reverse(m, 0.5) for m in reversed(moves)]):
+                    self.act(mv, (mv["x"], mv["y"]), vis)
+                    time.sleep(self.pause)
+                    pos = self.locate(route, step, 1.5, popups=False, vis=vis)   # look after every move
+                    if pos is not None:
+                        log.info("    found it")
+                        return pos
+        return None
+
+    @staticmethod
+    def _reverse(mv, scale=1.0):
+        """The same scroll or drag the other way, optionally shorter."""
+        if mv["type"] == "scroll":
+            n = -mv["dy"] * scale
+            return dict(mv, dy=(1 if n > 0 else -1) * max(1, round(abs(n))))
+        x, y = mv["x2"], mv["y2"]
+        return dict(mv, x=x, y=y, x2=round(x + (mv["x"] - x) * scale), y2=round(y + (mv["y"] - y) * scale))
 
     def act(self, st, pos, vis=None):
         vis = vis or self.vis

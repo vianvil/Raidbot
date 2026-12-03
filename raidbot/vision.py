@@ -50,12 +50,37 @@ class Vision:
         return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
 
     @staticmethod
+    def _edges(img):
+        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        g = cv2.GaussianBlur(g, (3, 3), 0)
+        m = cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1))
+        return cv2.GaussianBlur(m, (5, 5), 0)          # a little blur so 1-2 px shifts still match
+
+    @staticmethod
+    def score_map(img, frame):
+        """How well img matches at every spot of frame (0-1), colour and outlines together."""
+        if float(img.std()) < 6:
+            # Nearly one flat colour: shape-based matching means nothing here, so compare colours directly.
+            res = cv2.matchTemplate(frame, img, cv2.TM_SQDIFF)
+            return np.clip(1.0 - np.sqrt(res / img.size) / 40.0, 0, 1)
+        res = cv2.matchTemplate(frame, img, cv2.TM_CCOEFF_NORMED)
+        # Also compare outlines (edges, lettering). Buttons that share a shape and colour, like
+        # HARD and NIGHTMARE, only differ there; plain colour matching would mix them up.
+        ge = cv2.matchTemplate(Vision._edges(frame), Vision._edges(img), cv2.TM_CCOEFF_NORMED)
+        return np.nan_to_num((res + ge) / 2, nan=0.0, posinf=0.0, neginf=0.0)
+
+    @staticmethod
     def match_image(img, frame):
         """((left, top), score) of the best place `img` appears in `frame`."""
         if img is None or img.shape[0] > frame.shape[0] or img.shape[1] > frame.shape[1]:
             return (0, 0), 0.0
-        res = cv2.matchTemplate(frame, img, cv2.TM_CCOEFF_NORMED)
-        _, score, _, loc = cv2.minMaxLoc(res)
+        _, score, _, loc = cv2.minMaxLoc(Vision.score_map(img, frame))
+        # Same shapes but clearly different colours (e.g. a red tile vs a blue one) isn't a match.
+        h, w = img.shape[:2]
+        x, y = loc
+        diff = float(np.abs(frame[y:y + h, x:x + w].astype(np.int16) - img.astype(np.int16)).mean())
+        if diff > 45:
+            score *= 0.5
         return loc, float(score)
 
     def match(self, name, frame=None):
