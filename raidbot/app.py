@@ -1315,7 +1315,13 @@ class App(tk.Tk):
         ub.pack(fill="x", pady=(0, 8))
         self.update_note = ttk.Label(ub, text="")
         self.update_note.pack(anchor="w")
-        ttk.Button(ub, text="Check for updates", command=lambda: self.check_updates(quiet=False)).pack(anchor="w", pady=(6, 0))
+        row = ttk.Frame(ub)
+        row.pack(fill="x", pady=(6, 0))
+        ttk.Label(row, text="GitHub repository:").pack(side="left")
+        self.repo_var = tk.StringVar(value=self.cfg["settings"].get("update_repo", ""))
+        ttk.Entry(row, textvariable=self.repo_var, width=34).pack(side="left", padx=6)
+        ttk.Label(row, text="e.g. yourname/RaidBot (blank = the built-in one)", foreground=GREY).pack(side="left")
+        ttk.Button(ub, text="Check for updates", command=self._check_now).pack(anchor="w", pady=(6, 0))
 
         ib = ttk.Labelframe(body, text=" System ", padding=8)
         ib.pack(fill="x")
@@ -1337,9 +1343,12 @@ class App(tk.Tk):
         self.sysinfo.delete("1.0", "end")
         self.sysinfo.insert("end", system_info(self))
         self.sysinfo.configure(state="disabled")
-        from .version import VERSION, REPO
+        from .version import VERSION
+        from . import updater
+        updater.OVERRIDE = self.cfg["settings"].get("update_repo", "")
+        r = updater.repo()
         self.update_note.configure(text=f"This is version {VERSION}." + (
-            f" Updates come from github.com/{REPO}." if REPO else " Updates aren't set up yet."))
+            f" Updates come from github.com/{r}." if r else " Updates aren't set up yet: enter the repository below."))
 
     def refresh_windows(self):
         self.win_tree.delete(*self.win_tree.get_children())
@@ -1460,12 +1469,18 @@ class App(tk.Tk):
         if messagebox.askyesno("RaidBot", f"Saved:\n{path}\n\nOpen the folder?", parent=self):
             self.open_path(self.P.logs)
 
+    def _check_now(self):
+        self.cfg["settings"]["update_repo"] = self.repo_var.get().strip()
+        self.save_cfg()
+        self.check_updates(quiet=False)
+
     def check_updates(self, quiet=True):
         from . import updater
+        updater.OVERRIDE = self.cfg["settings"].get("update_repo", "")
         if not updater.repo():
             if not quiet:
-                messagebox.showinfo("RaidBot", "Updates aren't set up yet: no GitHub repository is set in "
-                                    "raidbot\\version.py.", parent=self)
+                messagebox.showinfo("RaidBot", "Enter your GitHub repository first (Debug tab, Updates), "
+                                    "e.g. yourname/RaidBot.", parent=self)
             return
         if self.busy:
             return
@@ -1725,8 +1740,9 @@ def _mark_view(frame, vis, names):
 
 def system_info(app):
     import platform
-    from .version import VERSION, REPO
-    out = [f"RaidBot {VERSION}" + (f"  (updates from github.com/{REPO})" if REPO else "  (updates not set up)"),
+    from .version import VERSION
+    from .updater import repo
+    out = [f"RaidBot {VERSION}" + (f"  (updates from github.com/{repo()})" if repo() else "  (updates not set up)"),
            f"Folder: {app.root_dir}",
            f"Python {platform.python_version()} ({sys.executable})",
            f"Windows: {platform.platform()}"]

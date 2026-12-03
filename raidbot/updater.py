@@ -24,8 +24,15 @@ GIT_URL = "https://github.com/{}.git"
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
+OVERRIDE = ""      # set from config.yaml (settings: update_repo) by the app
+
+
 def repo():
-    return REPO.strip().strip("/")
+    r = (OVERRIDE or REPO).strip().strip("/")
+    for pre in ("https://github.com/", "http://github.com/", "github.com/"):
+        if r.lower().startswith(pre):
+            r = r[len(pre):]
+    return r[:-4] if r.endswith(".git") else r
 
 
 def _get(url, timeout=15):
