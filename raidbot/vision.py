@@ -49,6 +49,17 @@ class Vision:
             img = np.array(s.grab({"left": x, "top": y, "width": w, "height": h}))
         return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
 
+    _last = (None, None)
+
+    @staticmethod
+    def _frame_edges(frame):
+        """Outlines of a screenshot, kept for the next lookup in the same screenshot."""
+        old, edges = Vision._last
+        if old is not frame:
+            edges = Vision._edges(frame)
+            Vision._last = (frame, edges)
+        return edges
+
     @staticmethod
     def _edges(img):
         g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
@@ -71,7 +82,7 @@ class Vision:
         h, w = img.shape[:2]
         my, mx = (h // 8, w // 8) if min(h, w) >= 48 else (0, 0)
         inner = Vision._edges(img)[my:h - my, mx:w - mx]
-        ge = cv2.matchTemplate(Vision._edges(frame), inner, cv2.TM_CCOEFF_NORMED)
+        ge = cv2.matchTemplate(Vision._frame_edges(frame), inner, cv2.TM_CCOEFF_NORMED)
         ge = ge[my:my + res.shape[0], mx:mx + res.shape[1]]
         return np.nan_to_num((res + ge) / 2, nan=0.0, posinf=0.0, neginf=0.0)
 

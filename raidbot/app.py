@@ -21,7 +21,7 @@ import cv2
 from . import catalog, configgen, routes, tools
 from .configgen import DIFFICULTIES, DIFFICULTY_LABELS
 from .ocr import binarize, fmt_amount, parse_amount, segment
-from .runner import (Paths, build, forget_saved_logins, load_current_account, make_reader, make_tally,
+from .runner import (Paths, build, check_buttons, forget_saved_logins, load_health, load_current_account, make_reader, make_tally,
                      make_targets, play_route, run_bot, save_current_account)
 from .targets import GROUPS, draw_scan
 from .vision import STOP, Stopped
@@ -1172,8 +1172,15 @@ class App(tk.Tk):
             if getattr(self, "delay_var", None) is not None:
                 ttk.Checkbutton(opts, text="Capture 5 seconds after pressing (time to open a menu)",
                                 variable=self.delay_var).pack(side="left")
+            ttk.Button(opts, text="Check all buttons", style="Accent.TButton",
+                       command=self.check_buttons_ui).pack(side="right")
+            health = load_health(self.P)
             for name, title, how in cbbuttons.buttons(diffs):
                 have = self.vis_has(name)
+                h = health.get(name)
+                if have and h:
+                    weak = h["score"] < float(self.cfg["settings"].get("button_threshold", 0.88)) + 0.04
+                    how = f"{how}\nLast found {h['when']}, match {h['score']:.2f}" + ("  (weak: capture again)" if weak else "")
                 row = ttk.Frame(bb, padding=(0, 3))
                 row.pack(fill="x")
                 status_icon(row, have).pack(side="left")
@@ -1268,6 +1275,69 @@ class App(tk.Tk):
         cbbuttons.save_pos(self.P.templates, name, box, frame.shape[1::-1])
         log.info("Captured %s", title)
         self.refresh_all()
+
+    def check_buttons_ui(self):
+        from . import cbbuttons
+        if self.busy:
+            return
+        gone = cbbuttons.missing(self.cfg, self.P.templates)
+        if len(gone) == len(cbbuttons.buttons(cbbuttons.diffs_in_use(self.cfg))):
+            return messagebox.showinfo("RaidBot", "Capture the buttons first.", parent=self)
+        if not messagebox.askokcancel(
+                "Check all buttons", "The bot goes from the home screen to the Demon Lord page for each "
+                "difficulty you use, finding every button on the way. It doesn't fight.\n\nStart with the game "
+                "open, and keep your hands off the mouse until it's back home.", parent=self):
+            return
+        box = {}
+
+        def work():
+            box["result"] = check_buttons(self.cfg, self.P)
+        self.background("Checking the Demon Lord buttons...", work,
+                        then=lambda: self.show_button_check(box.get("result") or {}))
+
+    def show_button_check(self, result):
+        from . import cbbuttons
+        titles = {n: (t, h) for n, t, h in cbbuttons.buttons(cbbuttons.diffs_in_use(self.cfg))}
+        d = tk.Toplevel(self)
+        d.title("Button check")
+        bad = [n for n, (st, _, _) in result.items() if st in ("missing", "weak")]
+        ttk.Label(d, font=("Segoe UI", 12, "bold"), text=(
+            "All buttons were found." if not bad else f"{len(bad)} button(s) need capturing again.")
+            ).pack(anchor="w", padx=PAD, pady=(PAD, 2))
+        ttk.Label(d, foreground=GREY, wraplength=760, text=(
+            "Double-click a row to capture that button again. Start, the results screen and leaving it "
+            "only appear during a fight, so they're checked on real runs.")).pack(anchor="w", padx=PAD)
+        tree = ttk.Treeview(d, columns=("button", "result", "details"), show="headings",
+                            height=min(12, max(4, len(result))), selectmode="browse")
+        for c, w, t in [("button", 230, "Button"), ("result", 100, "Result"), ("details", 450, "Details")]:
+            tree.heading(c, text=t)
+            tree.column(c, width=w, anchor="w")
+        tree.tag_configure("missing", foreground=RED)
+        tree.tag_configure("weak", foreground=ORANGE)
+        tree.tag_configure("ok", foreground=GREEN)
+        tree.tag_configure("unchecked", foreground=GREY)
+        label = {"ok": "OK", "weak": "Weak", "missing": "Problem", "unchecked": "Not checked"}
+        for name, (st, _, note) in result.items():
+            tree.insert("", "end", iid=name, tags=(st,), values=(titles.get(name, (name,))[0], label[st], note))
+        tree.pack(fill="both", expand=True, padx=PAD, pady=8)
+
+        def again(_e=None):
+            sel = tree.selection()
+            if sel and sel[0] in titles:
+                d.destroy()
+                t, h = titles[sel[0]]
+                self.nb.select(self.tabs["cb"])
+                messagebox.showinfo("RaidBot", f"Go to the screen with '{t}' in the game, then press OK.", parent=self)
+                self.capture_cb_button(sel[0], t, h)
+        tree.bind("<Double-1>", again)
+        b = ttk.Frame(d)
+        b.pack(fill="x", padx=PAD, pady=(0, PAD))
+        ttk.Button(b, text="Close", command=d.destroy).pack(side="right")
+        ttk.Button(b, text="Capture selected again", command=again).pack(side="right", padx=6)
+        for n, (st, sc, note) in result.items():
+            log.log(logging.WARNING if st in ("missing", "weak") else logging.INFO,
+                    "  %s: %s (%s)", titles.get(n, (n,))[0], label[st], note)
+        modal(d, self)
 
     def find_cb_button(self, name, frame):
         win, vis = build(self.cfg, self.P)

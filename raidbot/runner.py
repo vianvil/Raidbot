@@ -4,6 +4,7 @@ Navigation is done by replaying the routes you recorded (see recorder.py). Befor
 step the bot waits for that step's snapshot to appear, then clicks where it found it.
 """
 import logging
+import json
 import os
 import time
 
@@ -33,6 +34,7 @@ class Paths:
         self.regions = j(self.state, "regions.json")
         self.tally = j(self.state, "tally.json")
         self.current = j(self.state, "current_account.txt")
+        self.health = j(self.state, "button_health.json")
 
 
 # ---- small helpers used by main.py and the wizard -------------------------
@@ -123,6 +125,7 @@ class Bot:
         self.route_threshold = float(s.get("route_threshold", 0.80))
         self.switch_timeout = float(s.get("switch_step_timeout", 60))
         self.button_threshold = float(s.get("button_threshold", 0.88))
+        self.seen = {}           # button -> (found?, score), for the button check and button_health.json
         self.home = s["home_marker"]
         self.reader = make_reader(cfg, P)
         self.tally = make_tally(cfg, P)
@@ -341,7 +344,73 @@ class Bot:
     def find_button(self, name, frame=None):
         """A captured Demon Lord button on screen, matched strictly (look-alikes such as Ultra-Nightmare
         vs Nightmare or two similar map tiles mustn't pass)."""
-        return self.vis.find(name, frame, threshold=self.button_threshold)
+        x, y, score = self.vis.match(name, frame)
+        found = x is not None and score >= self.button_threshold
+        was = self.seen.get(name)
+        if found or not (was and was[0]):
+            self.seen[name] = (found, score if not was or found else max(score, was[1]))
+        return (x, y) if found else None
+
+    def save_health(self):
+        """Remember how well each button matched when it was found, to spot drift after game updates."""
+        found = {n: sc for n, (ok, sc) in self.seen.items() if ok}
+        if not found:
+            return
+        data = load_health(self.P)
+        when = time.strftime("%Y-%m-%d %H:%M")
+        for n, sc in found.items():
+            data[n] = {"score": round(sc, 3), "when": when}
+        try:
+            os.makedirs(os.path.dirname(self.P.health), exist_ok=True)
+            with open(self.P.health, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=1)
+        except OSError:
+            pass
+
+    def check_buttons(self, diffs):
+        """Walk to each Demon Lord page (no fight) and see how well every button matches.
+        Returns {button: (status, score, note)}; status is ok / weak / missing / unchecked."""
+        from . import cbbuttons
+        self.seen = {}
+        problems = []
+        for d in diffs:
+            try:
+                self.open_demon_lord(d)
+            except ButtonMissing as e:
+                problems.append(e.name)
+                log.warning("  check: %s", e)
+            except StepFailed as e:
+                log.warning("  check: %s", e)
+                break
+        try:
+            self.go_home()
+        except StepFailed:
+            pass
+        self.save_health()
+        old = load_health(self.P)
+        out = {}
+        for name, title, _ in cbbuttons.buttons(diffs):
+            if not self.vis.has(name):
+                out[name] = ("missing", 0.0, "not captured yet")
+            elif name in self.seen:
+                ok, sc = self.seen[name]
+                if not ok:
+                    out[name] = ("missing", sc, f"not found (best {sc:.2f}, needs {self.button_threshold:.2f}): "
+                                                "capture it again")
+                elif sc < self.button_threshold + 0.04:
+                    out[name] = ("weak", sc, f"found, but only just ({sc:.2f}): capture it again soon")
+                else:
+                    out[name] = ("ok", sc, f"found ({sc:.2f})")
+            else:
+                h = old.get(name)
+                note = "only shows up during a fight"
+                if h:
+                    note += f"; last fight {h['when']}: {h['score']:.2f}"
+                    if h["score"] < self.button_threshold + 0.04:
+                        out[name] = ("weak", h["score"], note + " (only just: capture it again soon)")
+                        continue
+                out[name] = ("unchecked", h["score"] if h else 0.0, note)
+        return out
 
     def wait_button(self, names, timeout):
         end = time.time() + timeout
@@ -445,6 +514,7 @@ class Bot:
             if not name:
                 self.snap("battle")
                 raise StepFailed("The fight didn't finish in time.")
+            self.seen["cb_results"] = (True, self.vis.match("cb_results")[2])
             fought += 1
             done = self._count_damage(key, limit, region, fought)
             if done or fought >= cap:
@@ -455,6 +525,7 @@ class Bot:
             except ButtonMissing:
                 log.info("    going back to the Demon Lord page the long way")
                 self.open_demon_lord(diff)
+        self.save_health()
         self.go_home()
 
     def _count_damage(self, key, limit, region, fought):
@@ -642,6 +713,25 @@ class Bot:
             if done:
                 break
         self.go_home()
+
+
+def load_health(P):
+    try:
+        with open(P.health, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def check_buttons(cfg, P):
+    """Entry point for the app: build a bot and run the button check."""
+    from . import cbbuttons
+    win, vis = build(cfg, P)
+    if not win.exists():
+        raise StepFailed("The game isn't open. Start it, then check again.")
+    win.prepare()
+    bot = Bot(cfg, P, win, vis)
+    return bot.check_buttons(cbbuttons.diffs_in_use(cfg))
 
 
 def _changed(before, after, h, pad=12):

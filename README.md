@@ -75,6 +75,12 @@ Box the **whole** difficulty button, not just its name: "NIGHTMARE" alone also a
 "ULTRA-NIGHTMARE". The Capture dialog warns you if a box looks like something else on the screen.
 If the game doesn't react to a click, the bot clicks again. If it's out of keys, it stops.
 
+**Check all buttons** (Clan Boss tab) walks from the home screen to the Demon Lord page for each
+difficulty you use, without fighting, and shows how well every button matched: OK, Weak (capture it
+again soon) or Problem (capture it again). Run it after a Raid update. Start, the results screen and
+leaving it only appear in a fight, so the check shows how they matched on your last real run.
+Double-click a row to capture that button again.
+
 ## Routes (the old way)
 
 Still there if you prefer them (Clan Boss tab, *Use: Recorded routes*).
@@ -144,3 +150,8 @@ If Git for Windows is installed it updates with git, which also works for a priv
 - **Check mouse lines up**: moves the mouse round the game's corners, to spot display-scaling problems.
 - **Detailed messages**: shows debug lines in the Activity log. Full details always go to `logs/debug.log`.
 - **Save debug report**: a zip of logs, settings, failure screenshots and system info, to look at or share.
+
+## Tests
+
+`python tests/run_all.py` runs the automated tests (simulated game screens, no Raid needed).
+`tests/gui_screens.py` takes screenshots of the window; it needs a display.
