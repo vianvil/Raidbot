@@ -98,6 +98,13 @@ class StepFailed(Exception):
     pass
 
 
+class ButtonMissing(StepFailed):
+    """A captured button never showed up on screen."""
+    def __init__(self, name, msg):
+        super().__init__(msg)
+        self.name = name
+
+
 class RouteMiss(StepFailed):
     """A route step's snapshot never showed up. `index` is the 0-based step."""
     def __init__(self, route, index, msg):
@@ -115,6 +122,7 @@ class Bot:
         self.soft_timeout = float(s.get("optional_step_timeout", 4))
         self.route_threshold = float(s.get("route_threshold", 0.80))
         self.switch_timeout = float(s.get("switch_step_timeout", 60))
+        self.button_threshold = float(s.get("button_threshold", 0.88))
         self.home = s["home_marker"]
         self.reader = make_reader(cfg, P)
         self.tally = make_tally(cfg, P)
@@ -158,6 +166,11 @@ class Bot:
             frame = self.vis.grab()
             if self.vis.find(self.home, frame):
                 return
+            if self.vis.has("cb_results") and self.vis.find("cb_results", frame) and \
+                    self.vis.has("cb_btn_leave") and self.vis.find("cb_btn_leave", frame):
+                self.vis.click_at(self.vis.find("cb_btn_leave", frame))
+                time.sleep(self.pause)
+                continue
             if self.vis.has("cb_results") and self.vis.find("cb_results", frame) and \
                     routes.has(self.P.routes, "cb_return"):
                 try:
@@ -324,6 +337,144 @@ class Bot:
         save_current_account(self.P, name)
         log.info("  now on %s", name)
 
+    # buttons found by image recognition (Demon Lord)
+    def find_button(self, name, frame=None):
+        """A captured Demon Lord button on screen, matched strictly (look-alikes such as Ultra-Nightmare
+        vs Nightmare or two similar map tiles mustn't pass)."""
+        return self.vis.find(name, frame, threshold=self.button_threshold)
+
+    def wait_button(self, names, timeout):
+        end = time.time() + timeout
+        while True:
+            frame = self.vis.grab()
+            for n in names:
+                pos = self.find_button(n, frame)
+                if pos:
+                    return n, pos
+            if time.time() >= end:
+                return None, None
+            time.sleep(0.5)
+
+    def press(self, name, timeout=None, hunt=None, then=None, then_timeout=8, tries=3, stays=False):
+        """Find a captured button and click its middle.
+        hunt: 'wheel' or 'drag' = if it isn't on screen, scroll around to find it (that kind first).
+        then: what should appear after the click. Without `then`, the button going away counts as
+        success (the screen moved on). If neither happens the game was busy, so click again.
+        stays: the button stays on screen after a click (a difficulty you pick), so just click once.
+        Returns True if the click worked, False if the button went away but `then` never came."""
+        title = name.replace("cb_btn_", "").replace("cb_diff_", "").replace("_", " ")
+        _, pos = self.wait_button([name], self.timeout if timeout is None else timeout)
+        if pos is None and hunt:
+            pos = self.hunt(name, hunt)
+        if pos is None:
+            self.snap(f"missing_{name}")
+            raise ButtonMissing(name, f"Couldn't find the '{title}' button on screen. If the game looks "
+                                      "different now, capture it again (Clan Boss tab, then Find to check).")
+        for attempt in range(tries):
+            log.debug("    press %s at %s", name, pos)
+            self.vis.click_at(pos)
+            time.sleep(self.pause)
+            if stays:
+                return True
+            end = time.time() + then_timeout
+            while True:
+                frame = self.vis.grab()
+                if then and any(self.find_button(n, frame) for n in then):
+                    return True
+                still = self.find_button(name, frame)
+                if not then and not still:
+                    return True
+                if time.time() >= end:
+                    break
+                time.sleep(0.5)
+            if not still:
+                return False             # it went away, but what should come next didn't
+            pos = still
+            log.info("    the game didn't react; pressing %s again", title)
+        return False
+
+    def hunt(self, name, prefer="drag", per_way=4):
+        """Scroll / drag around where the button was captured until it shows up. Returns its spot or None."""
+        from . import cbbuttons
+        W, H = self.win.client_rect()[2:]
+        x, y = cbbuttons.load_pos(self.P.templates, name) or (W // 2, H // 2)
+        x, y = min(max(x, 40), W - 40), min(max(y, 40), H - 40)
+        dx, dy = int(W * 0.18), int(H * 0.18)
+        cx = min(max(x, dx + 10), W - dx - 10)
+        cy = min(max(y, dy + 10), H - dy - 10)
+        wheel = [("scroll", -2)] * per_way + [("scroll", 2)] * (per_way * 2)
+        sideways = [("drag", (W // 2 + dx, y), (W // 2 - dx, y))] * per_way + \
+                   [("drag", (W // 2 - dx, y), (W // 2 + dx, y))] * (per_way * 2)
+        updown = [("drag", (x, cy + dy), (x, cy - dy))] * per_way + \
+                 [("drag", (x, cy - dy), (x, cy + dy))] * (per_way * 2)
+        plan = (wheel + updown + sideways) if prefer == "wheel" else (sideways + wheel + updown)
+        log.info("    %s isn't on screen; scrolling to find it", name.replace("cb_btn_", "").replace("cb_diff_", ""))
+        for mv in plan:
+            if mv[0] == "scroll":
+                self.vis.scroll((x, y), mv[1])
+            else:
+                self.vis.drag(mv[1], mv[2], 0.5)
+            time.sleep(max(self.pause, 0.6))          # let the scrolling settle
+            pos = self.find_button(name)
+            if pos is not None:
+                log.info("    found it")
+                return pos
+        return None
+
+    def open_demon_lord(self, diff):
+        """Home -> Battle -> Clan Boss -> Demon Lord, with the difficulty picked, ready for Battle."""
+        self.go_home()
+        self.press("cb_btn_battle")
+        self.press("cb_btn_clan_boss", hunt="drag")
+        self.press("cb_btn_demon_lord")
+        self.press(f"cb_diff_{diff}", hunt="wheel", stays=True)
+        if not self.wait_button(["cb_btn_fight"], self.timeout)[1]:
+            raise ButtonMissing("cb_btn_fight", "The Demon Lord page's Battle button didn't show up.")
+
+    def clan_boss_buttons(self, diff, key, limit, region, cap):
+        cb = self.cfg["clan_boss"]
+        self.open_demon_lord(diff)
+        fought = 0
+        while fought < cap:
+            self.press(f"cb_diff_{diff}", hunt="wheel", stays=True)   # make sure the right difficulty is picked
+            if not self.press("cb_btn_fight", then=["cb_btn_start"], then_timeout=10):
+                log.info("    couldn't start a fight: probably out of keys")
+                break
+            self.press("cb_btn_start")
+            name, _ = self.vis.wait(["cb_results"], float(cb.get("battle_timeout", 900)), interval=5)
+            if not name:
+                self.snap("battle")
+                raise StepFailed("The fight didn't finish in time.")
+            fought += 1
+            done = self._count_damage(key, limit, region, fought)
+            if done or fought >= cap:
+                break
+            try:
+                if not self.press("cb_btn_leave", then=["cb_btn_fight"], then_timeout=15):
+                    raise ButtonMissing("cb_btn_fight", "not back on the Demon Lord page")
+            except ButtonMissing:
+                log.info("    going back to the Demon Lord page the long way")
+                self.open_demon_lord(diff)
+        self.go_home()
+
+    def _count_damage(self, key, limit, region, fought):
+        """Read and add up this fight's damage. True = stop fighting on this account."""
+        dmg = self.read_damage(region) if region else None
+        if dmg is None:
+            if limit:
+                self.snap("damage")
+                log.warning("    Couldn't read the damage. Stopping Clan Boss on this account to be safe "
+                            "(teach the digits on the Clan Boss tab).")
+                return True
+            log.info("    fight %d done (damage not tracked)", fought)
+            return False
+        total = self.tally.add(key, dmg)
+        log.info("    fight %d: %s, today %s", fought, fmt_amount(dmg), fmt_amount(total))
+        if limit and total > limit:
+            log.info("    top chest reached")
+            return True
+        return False
+
     # daily rewards: sweep up whatever is there, wherever it is
     def daily_rewards(self, acc):
         if self.targets.count("collect"):
@@ -448,6 +599,13 @@ class Bot:
             raise StepFailed("The results-screen marker hasn't been captured (setup step 7, Demon Lord fight).")
 
         cap = int(max_battles or cb.get("max_battles", 10))
+        from . import cbbuttons
+        if cbbuttons.method(self.cfg, self.P.templates, self.P.routes, diff) == "buttons":
+            gone = cbbuttons.missing(self.cfg, self.P.templates, [diff])
+            if gone:
+                raise StepFailed("These Demon Lord buttons haven't been captured yet (Clan Boss tab): "
+                                 + ", ".join(gone))
+            return self.clan_boss_buttons(diff, key, limit, region, cap)
         self.go_home()
         self.play(f"cb_open_{diff}")
         fought = 0

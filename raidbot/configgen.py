@@ -30,6 +30,7 @@ DEFAULT = {
     ],
     "clan_boss": {
         "mode": "always",              # always | ask | never
+        "method": "buttons",           # buttons = find each button by image | routes = replay recorded clicks
         "ask_timeout": 30,
         "unattended_default": True,
         "reset_utc_hour": 10,
@@ -45,6 +46,7 @@ DEFAULT = {
         "route_threshold": 0.80,       # how closely a step's snapshot must match (0-1)
         "snapshot_size": [90, 60],     # size of the snapshot saved around each recorded click
         "switch_step_timeout": 60,     # seconds to wait for each step of an account switch
+        "button_threshold": 0.88,      # how closely a captured Demon Lord button must match (0-1)
     },
     "rewards": {
         "max_clicks": 80,              # safety cap on clicks per account per run

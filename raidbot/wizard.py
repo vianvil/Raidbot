@@ -64,10 +64,16 @@ class Wizard:
             m = self.missing_templates()
             return (not m, f"{len(m)} still needed" if m else "all required captured")
         if key == "routes":
+            if not self.uses_cb():
+                return None, "not needed (Clan Boss off)"
+            from . import cbbuttons
+            gone = cbbuttons.missing(self.cfg, self.p.templates)
+            if not gone:
+                return True, "all buttons captured"
             m = [n for n, _, done in self.routes_needed() if not done]
-            if not self.routes_needed():
-                return None, "not needed"
-            return (not m, f"{len(m)} still to record" if m else "all recorded")
+            if not m and self.cfg["clan_boss"].get("method") == "routes":
+                return True, "using recorded routes"
+            return False, f"{len(gone)} button(s) still to capture"
         if key == "targets":
             if not any(a.get("daily_rewards", True) for a in self.cfg["accounts"]):
                 return None, "not needed (daily rewards off)"

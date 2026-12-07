@@ -66,7 +66,13 @@ class Vision:
         res = cv2.matchTemplate(frame, img, cv2.TM_CCOEFF_NORMED)
         # Also compare outlines (edges, lettering). Buttons that share a shape and colour, like
         # HARD and NIGHTMARE, only differ there; plain colour matching would mix them up.
-        ge = cv2.matchTemplate(Vision._edges(frame), Vision._edges(img), cv2.TM_CCOEFF_NORMED)
+        # Outlines from the inside of the box only: the box's border is usually just the button's
+        # edge, which look-alike buttons share. The inside (lettering, icons) tells them apart.
+        h, w = img.shape[:2]
+        my, mx = (h // 8, w // 8) if min(h, w) >= 48 else (0, 0)
+        inner = Vision._edges(img)[my:h - my, mx:w - mx]
+        ge = cv2.matchTemplate(Vision._edges(frame), inner, cv2.TM_CCOEFF_NORMED)
+        ge = ge[my:my + res.shape[0], mx:mx + res.shape[1]]
         return np.nan_to_num((res + ge) / 2, nan=0.0, posinf=0.0, neginf=0.0)
 
     @staticmethod

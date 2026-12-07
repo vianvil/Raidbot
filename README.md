@@ -50,7 +50,34 @@ It skips greyed-out buttons, gives up on buttons that do nothing, and stops at
 A new event with a new-looking button? **Buttons** tab → **+ Add sample**, and check with
 **Show what the bot sees** (green = it'll press, grey = it'll skip, with the reason).
 
-## Routes (Clan Boss)
+## Demon Lord Clan Boss: buttons found on screen
+
+The bot finds each Demon Lord button by its picture and clicks it, just like the reward sweep.
+None of your own clicks are recorded, so a jumpy trackpad can't spoil anything.
+
+On the **Clan Boss** tab, capture each button once: go to that screen in the game, press **Capture**,
+and drag a box round the button on the screenshot. Fine-tune the box with the **arrow keys**
+(**Shift + arrows** resizes, **Ctrl** moves 10 px), then press **Enter**. Tick *Capture 5 seconds
+after pressing* if you need time to open a menu first. **Find** shows whether the bot can see a button.
+
+| Button | Where |
+|---|---|
+| Battle | home screen |
+| Clan Boss | the Battle map (the bot scrolls the map to find it) |
+| Demon Lord | Clan Boss screen |
+| your difficulty | Demon Lord page (the bot scrolls the list to find it) |
+| Battle | Demon Lord page |
+| Start | team screen |
+| results marker | results screen, e.g. its title |
+| leave results | results screen: the button back to the Demon Lord page |
+
+Box the **whole** difficulty button, not just its name: "NIGHTMARE" alone also appears in
+"ULTRA-NIGHTMARE". The Capture dialog warns you if a box looks like something else on the screen.
+If the game doesn't react to a click, the bot clicks again. If it's out of keys, it stops.
+
+## Routes (the old way)
+
+Still there if you prefer them (Clan Boss tab, *Use: Recorded routes*).
 
 These menus don't move, so you play each one once while RaidBot records it:
 clicks, drags and scrolls, with a small snapshot of each spot. On replay it waits for each

@@ -136,7 +136,30 @@ class BoxSelect(tk.Toplevel):
         ttk.Button(b, text="Save box", style="Accent.TButton", command=self._save).pack(side="right", padx=6)
         self.bind("<Return>", lambda e: self._save())
         self.bind("<Escape>", lambda e: self.destroy())
+        for key, d in (("Left", (-1, 0)), ("Right", (1, 0)), ("Up", (0, -1)), ("Down", (0, 1))):
+            self.bind(f"<{key}>", lambda e, d=d: self._nudge(d, False, e))
+            self.bind(f"<Shift-{key}>", lambda e, d=d: self._nudge(d, True, e))
         modal(self, parent, center_screen=True)
+
+    def _nudge(self, d, resize, e=None):
+        """Arrow keys move the box, Shift + arrows resize it. Ctrl moves 10 px at a time."""
+        if not self.rect:
+            return
+        step = 10 if e is not None and (e.state & 0x4) else 1
+        x0, y0, x1, y1 = self.c.coords(self.rect)
+        x0, x1 = sorted((x0, x1))
+        y0, y1 = sorted((y0, y1))
+        dx, dy = d[0] * step, d[1] * step
+        if resize:
+            x1, y1 = max(x0 + 4, x1 + dx), max(y0 + 4, y1 + dy)
+        else:
+            x0, x1, y0, y1 = x0 + dx, x1 + dx, y0 + dy, y1 + dy
+        W, H = self.img.width() - 1, self.img.height() - 1
+        if x0 < 0 or y0 < 0 or x1 > W or y1 > H:
+            return
+        self.c.coords(self.rect, x0, y0, x1, y1)
+        self.info.configure(text=f"{(x1 - x0) / self.s:.0f} x {(y1 - y0) / self.s:.0f} px   "
+                                 "(arrows move it, Shift + arrows resize, Enter saves)")
 
     def _clip(self, e):
         return min(max(e.x, 0), self.img.width() - 1), min(max(e.y, 0), self.img.height() - 1)
@@ -779,7 +802,7 @@ class App(tk.Tk):
         ("cb_opts", "Clan Boss on or off", "cb", "Choose whether the Demon Lord is fought every run, asked about, or never."),
         ("templates", "Home screen basics", "buttons", "Two quick captures so the bot can always find its way home."),
         ("targets", "Reward buttons", "buttons", "Teach it what badges, Collect buttons and X's look like."),
-        ("routes", "Clan Boss routes", "cb", "Play each route once while the bot records it."),
+        ("routes", "Clan Boss buttons", "cb", "Capture the buttons the bot presses for the Demon Lord."),
         ("damage", "Clan Boss damage reading", "cb", "Mark where the damage number is and teach it the digits."),
         ("test", "Test run", "run", "Try 'Rewards only' while you watch."),
         ("schedule", "Run every day (optional)", "settings", "Let Windows start the bot daily."),
@@ -1131,8 +1154,48 @@ class App(tk.Tk):
             ttk.Radiobutton(mode, text=txt, value=val, variable=self.cb_mode,
                             command=self.set_cb_mode).pack(side="left", padx=(0, 18))
 
-        rb = ttk.Labelframe(body, text=" Routes: play each one once while the bot records it ", padding=8)
+        from . import cbbuttons
+        bb = ttk.Labelframe(body, text=" Buttons: the bot finds these on screen and clicks them ", padding=8)
+        bb.pack(fill="x", pady=(0, 8))
+        diffs = cbbuttons.diffs_in_use(self.cfg)
+        if not w.uses_cb():
+            ttk.Label(bb, text="Nothing to capture: Clan Boss is off.", foreground=GREY).pack(anchor="w")
+        else:
+            ttk.Label(bb, wraplength=900, justify="left", text=(
+                "None of your own clicks are recorded, so a jumpy trackpad can't spoil anything. For each button: "
+                "go to that screen in the game, press Capture, and drag a box round the button on the screenshot. "
+                "Fine-tune the box with the arrow keys (Shift + arrows changes its size), then press Enter. "
+                "The bot scrolls by itself to find Clan Boss on the map and your difficulty in the list.")
+                ).pack(anchor="w", pady=(0, 6))
+            opts = ttk.Frame(bb)
+            opts.pack(fill="x", pady=(0, 4))
+            if getattr(self, "delay_var", None) is not None:
+                ttk.Checkbutton(opts, text="Capture 5 seconds after pressing (time to open a menu)",
+                                variable=self.delay_var).pack(side="left")
+            for name, title, how in cbbuttons.buttons(diffs):
+                have = self.vis_has(name)
+                row = ttk.Frame(bb, padding=(0, 3))
+                row.pack(fill="x")
+                status_icon(row, have).pack(side="left")
+                ttk.Label(row, text=title, width=34).pack(side="left", padx=4)
+                ttk.Label(row, text=how, foreground=GREY, wraplength=430, justify="left").pack(side="left", padx=4)
+                ttk.Button(row, text="Capture again" if have else "Capture", width=13,
+                           style="TButton" if have else "Accent.TButton",
+                           command=lambda n=name, t=title, h=how: self.capture_cb_button(n, t, h)).pack(side="right")
+                if have:
+                    ttk.Button(row, text="Find", width=6,
+                               command=lambda n=name: self.grab_game(lambda fr, n=n: self.find_cb_button(n, fr))
+                               ).pack(side="right", padx=4)
+
+        rb = ttk.Labelframe(body, text=" Or: recorded routes (replays your own clicks; the old way) ", padding=8)
         rb.pack(fill="x", pady=(0, 8))
+        self.cb_method = tk.StringVar(value=self.cfg["clan_boss"].get("method", "buttons"))
+        mrow = ttk.Frame(rb)
+        mrow.pack(fill="x", pady=(0, 4))
+        ttk.Label(mrow, text="Use:").pack(side="left")
+        for val, txt in [("buttons", "Buttons (recommended)"), ("routes", "Recorded routes")]:
+            ttk.Radiobutton(mrow, text=txt, value=val, variable=self.cb_method,
+                            command=self.set_cb_method).pack(side="left", padx=(8, 8))
         todo = w.routes_needed()
         if not todo:
             ttk.Label(rb, text="Nothing to record: Clan Boss is off.",
@@ -1166,6 +1229,54 @@ class App(tk.Tk):
         ttk.Button(bb, text="Mark damage box", command=lambda: self.grab_game(self.mark_damage)).pack(side="left")
         ttk.Button(bb, text="Teach digits", command=lambda: self.grab_game(self.teach_digits)).pack(side="left", padx=6)
         ttk.Button(bb, text="Test reading", command=lambda: self.grab_game(self.test_read)).pack(side="left")
+
+    def vis_has(self, name):
+        return os.path.exists(os.path.join(self.P.templates, name + ".png"))
+
+    def set_cb_method(self):
+        self.cfg["clan_boss"]["method"] = self.cb_method.get()
+        self.save_cfg()
+        self.refresh_all()
+
+    def capture_cb_button(self, name, title, how):
+        self.grab_game(lambda fr: self._save_cb_button(name, title, how, fr))
+
+    def _save_cb_button(self, name, title, how, frame):
+        from . import cbbuttons
+        from .recorder import runner_up, detail
+        while True:
+            box = BoxSelect(self, frame, "Capture: " + title, how).result
+            if not box:
+                return
+            x, y, bw, bh = box
+            crop = frame[y:y + bh, x:x + bw]
+            problem = ""
+            if detail(crop) < 0.01 and float(crop.std()) < 12:
+                problem = "That box is nearly one plain colour, so the bot couldn't tell it apart from other things."
+            else:
+                try:
+                    if runner_up(frame, crop, (x, y)) >= 0.82:
+                        problem = ("Something else on this screen looks almost the same as that box (for example "
+                                   "NIGHTMARE inside ULTRA-NIGHTMARE).")
+                except Exception:
+                    pass
+            if problem and messagebox.askyesno("Box it again?", problem + "\n\nDraw a bigger box that takes in more "
+                                               "of the button? (No = save it anyway)", parent=self):
+                continue
+            break
+        tools.save_template(self.P.templates, name, frame, box)
+        cbbuttons.save_pos(self.P.templates, name, box, frame.shape[1::-1])
+        log.info("Captured %s", title)
+        self.refresh_all()
+
+    def find_cb_button(self, name, frame):
+        win, vis = build(self.cfg, self.P)
+        img, lines = _mark_view(frame, vis, [name])
+        x, y, score = vis.match(name, frame)
+        if score < vis.threshold:
+            lines.append("Not on this screen. If it should be, capture it again. (If it's further down a list or "
+                         "along the map, that's fine: the bot scrolls to find it.)")
+        ImageView(self, "Find: " + name, img, "\n".join(lines))
 
     def set_cb_mode(self):
         self.cfg["clan_boss"]["mode"] = self.cb_mode.get()
